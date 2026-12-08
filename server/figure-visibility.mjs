@@ -1,0 +1,9 @@
+import {figureRemovalKey} from '../figure-removal.js';
+const hash=async s=>[...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(s)))].map(b=>b.toString(16).padStart(2,'0')).join('');
+const reply=(v,status=200)=>Response.json(v,{status,headers:{'Cache-Control':'no-store'}});
+export async function handleFigureVisibility(request,bucket,scope){
+ const prefix=`private/${scope}/figure-visibility/`;
+ if(request.method==='GET'){const records={};let cursor;do{const page=await bucket.list({prefix,limit:500,...(cursor?{cursor}:{})});for(let i=0;i<page.objects.length;i+=10)for(const r of await Promise.all(page.objects.slice(i,i+10).map(async o=>(await bucket.get(o.key))?.json())))if(r)records[figureRemovalKey(r)]=r;cursor=page.truncated?page.cursor:null;}while(cursor);return reply({records});}
+ if(!['PUT','POST'].includes(request.method))return reply({error:{message:'仅支持读取、移除或恢复图表。'}},405);
+ try{const raw=await request.text();if(raw.length>3000)throw Error();const v=JSON.parse(raw);if(![v.id,v.paperId].every(x=>typeof x==='string'&&/^[a-z0-9][a-z0-9_:-]{0,159}$/i.test(x))||typeof v.removed!=='boolean'||typeof v.number!=='string'||v.number.length>80||v.mutationId!==undefined&&!/^[a-f0-9-]{36}$/i.test(v.mutationId))throw Error();const record={id:v.id,paperId:v.paperId,number:v.number,title:String(v.title||'').slice(0,400),removed:v.removed,updatedAt:new Date().toISOString(),...(v.mutationId?{mutationId:v.mutationId}:{})},key=prefix+await hash(figureRemovalKey(record))+'.json';const old=await bucket.get(key);if(v.mutationId&&old){const previous=await old.json();if(previous.mutationId===v.mutationId)return reply({record:previous});}await bucket.put(key,JSON.stringify(record),{httpMetadata:{contentType:'application/json'}});return reply({record});}catch{return reply({error:{message:'图表移除信息暂未保存到云端，请稍后重试。'}},400);}
+}

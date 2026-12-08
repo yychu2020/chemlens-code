@@ -1,0 +1,25 @@
+{
+  "name": "chemlens",
+  "version": "0.5.0",
+  "private": true,
+  "description": "研图 ChemLens — 计算化学文献与图表灵感库",
+  "type": "module",
+  "scripts": {
+    "dev": "node scripts/serve.mjs",
+    "start": "node scripts/serve.mjs",
+    "check": "node --check app.js && node --check data.js && node --check cloud-client.js && node --check server/api.mjs && node --check server/catalog.mjs && node --check scripts/build-worker.mjs && node --check worker/index.mjs && node --check figure-tags.js && node --check palette.js && node --check library-filters.js && node --check scripts/public-paper-policy.mjs && node --check server/published-assets.mjs && node --check pdf-preflight.js && node --check server/analysis-packet.mjs && node --check server/upload-metadata.mjs && node --check server/ai-provider.mjs && node --check library-workflow.js && node --check display-labels.js && node --check figure-geometry.js && node --check server/figure-repair.mjs && node --check server/manual-crop.mjs && node --check gallery-tools.js && node --check server/figure-ratings.mjs && node --check paper-names.js",
+    "build": "node scripts/build-worker.mjs",
+    "test": "node --test tests/*.test.mjs",
+    "build:tokenizer": "node scripts/build-tokenizer.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2"
+  },
+  "dependencies": {
+    "js-tiktoken": "^1.0.21",
+    "unpdf": "^1.9.1"
+  }
+}

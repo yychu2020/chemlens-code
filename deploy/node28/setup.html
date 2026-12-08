@@ -1,0 +1,23 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>研图 · 本机设置</title><style>body{font:16px/1.8 system-ui;background:#f1f5fc;color:#19385e;margin:0}main{max-width:880px;margin:40px auto;padding:24px}section{background:white;border:1px solid #d4e2f5;border-radius:14px;padding:26px;margin:22px 0}input,select,button{font:inherit;padding:10px;border:1px solid #bfd0e8;border-radius:7px;box-sizing:border-box}input,select{width:100%;margin-bottom:14px}button,.button{background:#246bfa;color:white;padding:10px 18px;border-radius:7px;text-decoration:none;cursor:pointer}code{overflow-wrap:anywhere}p{margin:10px 0}small{color:#557195}</style><main><h1>本机工作台设置</h1><a href="/" class="button">返回工作台</a><section><h2>迁入原站资料</h2><p>先在原站「本地同步与备份」下载完整备份。在本机尚未保存资料前，选择其中的 <code>manifest.json</code> 绑定原账号标识，然后返回工作台的「本地同步与备份」恢复整个备份。</p><input type="file" id="manifest" accept="application/json,.json"><button id="bind" disabled>绑定这份备份的账号标识</button><p id="scope"></p><small>只读 manifest.json 的账号标识，不上传这个文件。绑定不会自动读取原站云端，也不会导入公众号密钥。</small></section><section><h2>模型服务（按需配置）</h2><p>阅读、编辑和公众号导出无需模型密钥。新文献自动解读、高分筛选需自行配置模型服务，并使用服务商的独立 API 额度。</p><label>模型服务<select id="provider"><option value="zhipu">智谱</option><option value="openai">OpenAI</option></select></label><label>模型名称<input id="model" placeholder="例如 glm-4.6v"></label><label>API 密钥<input id="key" type="password" autocomplete="new-password" placeholder="留空保留已保存的密钥"></label><button id="save">保存模型设置</button></section><section><h2>公众号与保存位置</h2><p>返回工作台「公众号设置」，重新填写 AppID 和 AppSecret 并测试连接。微信白名单应填写这台电脑访问微信接口时的公网出口 IP；电脑的内网地址不能代替它。</p><p>PDF和服务端记录保存在本机目录：<code id="directory"></code>。标签、收藏等还使用本机浏览器存储，请通过“本地同步与备份”同时保存两部分，并备份这个资料目录。公众号配置加密保存，解密密钥由本机用户目录管理；模型 API 密钥属于本机配置，不上传到 GitHub。</p><p>每日筛选和后台处理需要本机程序保持运行。保存研究方向并开启每日筛选后，本机服务在北京时间09:00后接续当天任务；关闭电脑时不会运行。原站的云端定时任务不会迁到 GitHub Pages。</p></section><p id="message" role="status"></p><section>
+  <h2>校园网注册邀请码</h2>
+  <p>每个邀请码可注册一个研图账号。生成后把邀请码和校园网入口发给同门。</p>
+  <button id="generate-campus-invite" type="button">生成一个邀请码</button>
+  <p id="campus-invite-result" role="status"></p>
+</section>
+<script type="module">
+  const button = document.querySelector('#generate-campus-invite');
+  const result = document.querySelector('#campus-invite-result');
+  button.addEventListener('click', async () => {
+    button.disabled = true;
+    try {
+      const response = await fetch('/local/invites', {method:'POST'});
+      const data = await response.json();
+      if (!response.ok) throw Error(data.error || '邀请码生成失败。');
+      const code = document.createElement('code');
+      code.textContent = data.code;
+      result.replaceChildren('邀请码　', code);
+    } catch (error) {result.textContent = error.message;}
+    finally {button.disabled = false;}
+  });
+</script>
+</main><script type="module">let scope='';const $=x=>document.querySelector(x);async function api(method='GET',body){const r=await fetch('/local/config',{method,headers:{'Content-Type':'application/json'},...(body?{body:JSON.stringify(body)}:{})}),v=await r.json();if(!r.ok)throw Error(v.error?.message||'设置未保存');return v}async function load(){const v=await api();$('#scope').textContent='当前账号标识：'+v.scope;$('#directory').textContent=v.dataDir;$('#provider').value=v.provider;$('#model').value=v.model;$('#key').placeholder=v.hasAIKey?'已保存，留空保留':'尚未配置'}$('#manifest').onchange=async e=>{try{const v=JSON.parse(await e.target.files[0].text());if(v.format!=='chemlens-folder-backup'||!/^[a-f0-9]{40}$/.test(v.scope))throw Error('请选择原站完整备份里的 manifest.json');scope=v.scope;$('#bind').disabled=false;$('#message').textContent='已读取备份账号标识，可以绑定。'}catch(e){scope='';$('#bind').disabled=true;$('#message').textContent=e.message}};$('#bind').onclick=async()=>{try{await api('POST',{scope});await load();$('#message').textContent='绑定成功。返回工作台后，从“本地同步与备份”选择完整备份进行恢复。'}catch(e){$('#message').textContent=e.message}};$('#save').onclick=async()=>{try{await api('POST',{provider:$('#provider').value,model:$('#model').value,key:$('#key').value});$('#key').value='';await load();$('#message').textContent='模型设置已保存在本机。'}catch(e){$('#message').textContent=e.message}};load().catch(e=>$('#message').textContent=e.message);</script></html>

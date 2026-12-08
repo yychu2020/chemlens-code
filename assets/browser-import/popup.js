@@ -1,0 +1,1 @@
+document.querySelector('#send').onclick=async e=>{e.target.disabled=true;const s=document.querySelector('#status');s.textContent='正在读取已获授权的PDF…';try{const r=await chrome.runtime.sendMessage({type:'IMPORT_ACTIVE_PDF'});if(!r.ok)throw Error(r.error);s.textContent='PDF已送到研图，请在待解读文献中查看入库进度。';}catch(err){s.textContent=err.message;e.target.disabled=false;}};

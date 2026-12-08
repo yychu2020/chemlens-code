@@ -1,0 +1,33 @@
+{
+  "manifest_version": 3,
+  "name": "研图 PDF 一键转存",
+  "version": "1.2.4",
+  "homepage_url": "https://chemlens.example.test/",
+  "description": "使用当前浏览器的校园网或WebVPN会话，将已获授权的PDF直接转存到研图个人工作区。",
+  "permissions": [
+    "activeTab",
+    "offscreen",
+    "scripting",
+    "tabs"
+  ],
+  "host_permissions": [
+    "https://*/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_popup": "popup.html"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://chemlens.example.test/*"
+      ],
+      "js": [
+        "bridge.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ]
+}
