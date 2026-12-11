@@ -23,6 +23,10 @@ export const cloudOwnerLibrary=()=>request('/api/owner-library');
 export const cloudStatus=()=>request('/api/status');
 export async function cloudPapers(){const papers=[];let cursor='',seen=new Set();do{const data=await request('/api/papers'+(cursor?'?'+new URLSearchParams({cursor}):''));papers.push(...(data.papers||[]));cursor=data.nextCursor||'';if(cursor&&seen.has(cursor))throw new CloudError('云端分页暂不可用，请稍后刷新。');if(cursor)seen.add(cursor);}while(cursor);return {papers};}
 export const cloudPaper=id=>request('/api/papers/'+encodeURIComponent(id));
+export function cloudPaperAffiliations(paper,source,method='GET',input){
+ const url='/api/paper-affiliations?'+new URLSearchParams({paper,source});
+ return request(url,{method,...(input?{headers:{'Content-Type':'application/json'},body:JSON.stringify(input)}:{})},method==='POST'?34000:8000);
+}
 export function uploadCloudPaper(file,{title='',tags=[],pageCount,requestId,analysisPacket,analyze=true,metadata}) {
   const form=new FormData();form.append('file',file,file.name||'paper.pdf');form.append('title',title);form.append('tags',Array.isArray(tags)?tags.join(', '):tags);form.append('pageCount',String(pageCount));form.append('requestId',requestId);
   form.append('analyze',String(analyze));if(metadata)form.append('metadata',JSON.stringify(metadata));
@@ -39,7 +43,7 @@ export const saveCloudManualCrop=(id,input)=>request('/api/papers/'+encodeURICom
 export const cloudFigureRatings=()=>request('/api/figure-ratings');
 export const saveFigureRating=input=>request('/api/figure-ratings',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(input)});
 
-export const startCloudPaperAnalysis=(id,analysisPacket=null,{restartUnconfirmed=false}={})=>request('/api/papers/'+encodeURIComponent(id)+'/analyze',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({analysisPacket,restartUnconfirmed})});
+export const startCloudPaperAnalysis=(id,analysisPacket=null,{restartUnconfirmed=false,supplementMissingFigures=false}={})=>request('/api/papers/'+encodeURIComponent(id)+'/analyze',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({analysisPacket,restartUnconfirmed,supplementMissingFigures})});
 
 export async function askCloudFigure(input,{signal}={}){try{return await request('/api/figure-qa',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(input),signal});}catch(error){if(error.code==='NETWORK_ERROR')throw new CloudError('本次问答未返回，请稍后重新提问。',error.code,error.status);throw error;}}
 

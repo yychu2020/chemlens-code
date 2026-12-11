@@ -6,6 +6,8 @@ const maxArticleBytes = 3 * 1024 * 1024;
 const pdfMime = 'application/pdf,*/*;q=0.8';
 const wileyOrigin = 'https://onlinelibrary.wiley.com';
 const acsOrigin = 'https://pubs.acs.org';
+const acsNumberedPDF = /^\/([a-z0-9-]+)\/article-pdf\/((?:[a-z0-9._-]+\/){3})\d+\/([a-z0-9-]+(?:\.[a-z0-9-]+)*\.\d[a-z]\d{4,})\.pdf$/i;
+const acsNumberedArticle = /^\/[a-z0-9-]+\/article(?:-abstract)?\/(?:[a-z0-9._-]+\/){3}\d+(?:\/|$)/i;
 let parserCreation;
 const publishers = new Set([
   'www.nature.com', 'nature.com', 'link.springer.com', 'pubs.acs.org',
@@ -45,7 +47,10 @@ function acsDoi(value) {
   if (!URL.canParse(value)) return '';
   const url = new URL(value);
   if (url.origin!==acsOrigin || url.username || url.password) return '';
-  try {return decodeURIComponent(url.pathname).match(/\/doi\/(?:abs\/|full\/|pdf\/|epdf\/)?(10\.1021\/[a-z0-9._-]+)(?=\/|$)/i)?.[1].toLowerCase()||'';}
+  try {
+    const path=decodeURIComponent(url.pathname).toLowerCase(),numbered=path.match(acsNumberedPDF);
+    return numbered?'10.1021/'+numbered[3]:path.match(/\/doi\/(?:abs\/|full\/|pdf\/|epdf\/)?(10\.1021\/[a-z0-9._-]+)(?=\/|$)/i)?.[1]||'';
+  }
   catch {return '';}
 }
 
@@ -78,15 +83,18 @@ function findPdfLink(expectedDoi) {
 }
 
 // Runs in a publisher's article page using its normal same-origin session.
-async function readPublisherPagePDF(doi, links, limit, deadline, origin) {
+async function readPublisherPagePDF(doi, links, limit, deadline, origin, numberedPDFPattern) {
   const acs = origin==='https://pubs.acs.org';
   const articlePath = acs ? /\/doi\/(?:abs\/|full\/|pdf\/|epdf\/)?(10\.1021\/[a-z0-9._-]+)(?=\/|$)/ :
     /^\/doi\/(?:(?:abs|full|epdf|pdfdirect|pdf)\/)?(.+?)\/?$/;
-  if (location.origin !== origin ||
-      decodeURIComponent(location.pathname).toLowerCase().match(articlePath)?.[1] !== doi) {
+  const fromPath=decodeURIComponent(location.pathname).toLowerCase().match(articlePath)?.[1];
+  const declared=acs?document.querySelector?.('meta[name="citation_doi" i]')?.content
+    .trim().toLowerCase().replace(/^https:\/\/(?:dx\.)?doi\.org\//,''):'';
+  if (location.origin !== origin || (declared||fromPath)!==doi) {
     return {error:'出版社页面已切换，请回到所选论文后重试。'};
   }
   const pdfPaths = new Set(['/doi/pdfdirect/'+doi,'/doi/pdf/'+doi]);
+  const numberedPDF=acs&&numberedPDFPattern?new RegExp(numberedPDFPattern,'i'):null;
   const candidates = new Set();
   const controls = document.querySelectorAll('a[href], link[rel~="alternate"][type="application/pdf" i]');
   for (const control of controls) {
@@ -97,7 +105,9 @@ async function readPublisherPagePDF(doi, links, limit, deadline, origin) {
     try {
       const path=decodeURIComponent(url.pathname).toLowerCase();
       const acsPDF=acs&&/\/article-pdf\/doi\/10\.1021\/[a-z0-9._-]+\/\d+\/[^/]+\.pdf$/.test(path)&&path.match(articlePath)?.[1]===doi;
-      if (pdfPaths.has(path) || acsPDF) candidates.add(url.href);
+      const numberedDoi=numberedPDF?path.match(numberedPDF)?.[3]:'';
+      const supporting=/(?:supplement|supporting|suppl|\.s\d+\.pdf$)/i.test(path);
+      if (!supporting&&(pdfPaths.has(path)||acsPDF||numberedDoi&&'10.1021/'+numberedDoi===doi)) candidates.add(url.href);
     } catch {}
     if (candidates.size >= 2) break;
   }
@@ -154,7 +164,7 @@ async function readInWileyTab(tabId,doi,deadline) {
 
 async function readInPublisherTab(tabId,doi,links,deadline,origin) {
   const [frame] = await chrome.scripting.executeScript({target:{tabId},func:readPublisherPagePDF,
-    args:[doi,links,maxPdfBytes,deadline,origin]});
+    args:[doi,links,maxPdfBytes,deadline,origin,origin===acsOrigin?acsNumberedPDF.source:'']});
   if (frame?.result?.tooLarge) throw Error(pdfTooLarge);
   if (frame?.result?.base64) return frame.result.base64;
   throw Error(frame?.result?.error||'出版社未在当前机构会话中返回可下载的 PDF。');
@@ -166,11 +176,18 @@ function isAcsPDF(value) {
 }
 
 async function readAcsViewerPDF(viewer,doi,deadline) {
+  let directFailure;
   try {return await readPdf(viewer.url,{strict:true,deadline});}
-  catch(error) {if(error.message===pdfTooLarge)throw error;}
+  catch(error) {if(error.message===pdfTooLarge)throw error;directFailure=error;}
   const path=doi.split('/').map(encodeURIComponent).join('/');
+  const numbered=new URL(viewer.url).pathname.match(acsNumberedPDF);
   const tabs=await chrome.tabs.query({url:acsOrigin+'/*'});
-  let tab=tabs.find(tab=>tab.id&&acsDoi(tab.url)===doi&&!isAcsPDF(tab.url));
+  let tab=tabs.find(tab=>{
+    if(!tab.id||!publisherUrl(tab.url)||new URL(tab.url).origin!==acsOrigin||isAcsPDF(tab.url))return false;
+    const articlePath=new URL(tab.url).pathname;
+    return acsDoi(tab.url)===doi||numbered&&(articlePath.startsWith('/'+numbered[1]+'/article/'+numbered[2])||
+      articlePath.startsWith('/'+numbered[1]+'/article-abstract/'+numbered[2]));
+  });
   let temporary;
   try {
     if(!tab){
@@ -179,7 +196,8 @@ async function readAcsViewerPDF(viewer,doi,deadline) {
       while(Date.now()<until){
         const page=await chrome.tabs.get(temporary.id);
         if(page.status==='complete'&&page.url&&page.url!=='about:blank'&&!page.pendingUrl){
-          if(acsDoi(page.url)===doi&&!isAcsPDF(page.url))tab=page;
+          if(publisherUrl(page.url)&&new URL(page.url).origin===acsOrigin&&!isAcsPDF(page.url)&&
+              (acsDoi(page.url)===doi||acsNumberedArticle.test(new URL(page.url).pathname)))tab=page;
           break;
         }
         await delay(400);
@@ -194,11 +212,18 @@ async function readAcsViewerPDF(viewer,doi,deadline) {
       if(page&&!page.active)await chrome.tabs.remove(page.id).catch(()=>{});
     }
   }
-  throw Error('ACS 未在当前机构会话中返回原件。可用 PDF 阅读器右上角下载，再上传到研图。');
+  const status=directFailure?.httpStatus;
+  throw Error((status?`ACS 对扩展的取件请求返回 HTTP ${status}。`:'ACS 未在当前浏览器会话中返回原件。')+
+    '若原文已打开，可用 PDF 阅读器右上角下载，再上传到研图。');
 }
 
 async function readBody(response, limit, preview=false) {
-  if (!response.ok || !response.body) throw Error('出版社未返回原文，请检查当前浏览器是否已取得访问权限。');
+  if (!response.ok || !response.body) {
+    await response.body?.cancel().catch(() => {});
+    const error=Error(`出版社未返回 PDF（HTTP ${response.status}）。`);
+    error.httpStatus=response.status;
+    throw error;
+  }
   if (!preview && Number(response.headers.get('content-length')) > limit) {
     await response.body.cancel().catch(() => {});
     throw Error(pdfTooLarge);

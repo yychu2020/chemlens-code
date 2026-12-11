@@ -1,3 +1,4 @@
+import {getDocumentProxy} from 'unpdf';
 import {pdfUploadLimit,pdfUploadLabel} from '../pdf-upload-limits.js';
 import {backupSHA256,safeBackupPath,validateBackupState,validateBackupObject,BACKUP_BATCH_COUNT,BACKUP_BATCH_BYTES} from '../workspace-backup.js';
 import {validateReadingLists} from '../reading-lists.js';
@@ -5,7 +6,7 @@ import {READING_LISTS_KEY} from './reading-lists.mjs';
 import {checkBackupPapers,guardBackupPaper} from './backup-dedup.mjs';
 const reply=(v,status=200)=>Response.json(v,{status,headers:{'Cache-Control':'no-store'}});
 const tag=value=>!value?'':String(value).startsWith('"')?String(value):'"'+String(value)+'"';
-export function backupAllowedKey(key){return safeBackupPath(key)&&/^(?:papers|pdfs|paper-identities|bibliography|paper-titles|paper-publications|figure-qa-usage|discovery-usage|discovery-entries|discovery-assessments|discovery-reports|deleted-paper-tasks|figure-visibility|workspace-state|reading-lists|daily-discovery|oa-pipeline|wechat\/drafts)\/[a-zA-Z0-9._/-]+\.(?:json|pdf|png|jpg|webp)$/.test(key)&&!/(?:^|\/)(?:lock|token|secret|account)\./i.test(key);}
+export function backupAllowedKey(key){return safeBackupPath(key)&&/^(?:papers|pdfs|paper-identities|bibliography|paper-titles|paper-publications|paper-affiliations|screening-samples|screening-feedback|figure-purposes|palette-ratings|figure-ratings|figure-qa-usage|discovery-usage|discovery-entries|discovery-assessments|discovery-reports|deleted-paper-tasks|figure-visibility|workspace-state|reading-lists|daily-discovery|oa-pipeline|wechat\/drafts)\/[a-zA-Z0-9._/-]+\.(?:json|pdf|png|jpg|webp)$/.test(key)&&!/(?:^|\/)(?:lock|token|secret|account)\./i.test(key);}
 export function backupRestorableKey(key){return backupAllowedKey(key)&&!key.startsWith('paper-identities/')&&!key.startsWith('wechat/')&&!key.startsWith('oa-pipeline/')&&(!key.startsWith('daily-discovery/')||key==='daily-discovery/settings.json');}
 export function pauseBackupTasks(record){const r=structuredClone(record);if(['queued','processing','uploading'].includes(r.status)){r.backupOriginalStatus=r.status;r.status=r.analysis?'completed':'failed';r.phase='backup-restored';r.submissionState='not-sent';r.responseId=null;r.error=r.analysis?null:{code:'BACKUP_TASK_PAUSED',message:'已从备份恢复原文；原运行任务未重新提交。需要时可手动开始解读。'};}for(const key of ['figureRepairs','captionTranslations'])for(const t of r[key]||[])if(t.status==='processing'){t.status='needs_review';t.responseId=null;t.error='备份恢复后任务已暂停，未重新提交。';}return r;}
 export async function handleWorkspaceBackup(request,bucket,scope,env={}){
@@ -47,7 +48,17 @@ export async function handleWorkspaceBackup(request,bucket,scope,env={}){
   let data=new Uint8Array(await request.arrayBuffer());if(data.length>maxBytes||await backupSHA256(data)!==request.headers.get('X-Backup-SHA256'))throw Error('文件校验失败。');
   if(key.endsWith('.pdf')){if(!new TextDecoder().decode(data.subarray(0,1024)).includes('%PDF-'))throw Error('PDF内容无效。');}
   else if(contentType.startsWith('image/')){if(!key.startsWith('workspace-state/images/')||data.length>8*1024*1024||!(contentType==='image/png'&&data[0]===137&&data[1]===80||contentType==='image/jpeg'&&data[0]===255&&data[1]===216||contentType==='image/webp'&&new TextDecoder().decode(data.slice(0,4))==='RIFF'&&new TextDecoder().decode(data.slice(8,12))==='WEBP'))throw Error('备份图片无效。');}
-  else{let value=validateBackupObject(JSON.parse(new TextDecoder().decode(data)));if(!value||typeof value!=='object'||Array.isArray(value))throw Error('备份记录格式无效。');if(key.startsWith('papers/')){if(value.id!==key.slice(7,-5)||!Array.isArray(value.tags)||!Number.isInteger(value.pages)||value.pages<1||value.pages>100)throw Error('文献记录不匹配。');value=pauseBackupTasks(value);}if(key==='workspace-state/snapshot.json'){validateBackupState(value.state);if(typeof value.id!=='string')throw Error('快照标识无效。');}if(key===READING_LISTS_KEY)value={revision:crypto.randomUUID(),lists:validateReadingLists(value.lists)};if(key==='daily-discovery/settings.json')value={...value,enabled:false};data=new TextEncoder().encode(JSON.stringify(value));}
+  else{let value=validateBackupObject(JSON.parse(new TextDecoder().decode(data)));if(!value||typeof value!=='object'||Array.isArray(value))throw Error('备份记录格式无效。');if(key.startsWith('papers/')){if(value.id!==key.slice(7,-5)||value.tags!=null&&!Array.isArray(value.tags)||
+    value.pages!=null&&(!Number.isInteger(value.pages)||value.pages<1||value.pages>100))throw Error('文献记录不匹配。');
+   value.tags??=[];
+   if(value.pages==null){
+    const original=await bucket.get(root+'pdfs/'+value.id+'.pdf');
+    let pdf;
+    try{if(original)pdf=await getDocumentProxy(new Uint8Array(await original.arrayBuffer()),{verbosity:0,isEvalSupported:false});if(pdf?.numPages>=1&&pdf.numPages<=100)value.pages=pdf.numPages;}
+    catch{/* A missing page count may remain unknown for an older record. */}
+    finally{await pdf?.loadingTask.destroy();}
+   }
+   value=pauseBackupTasks(value);}if(key==='workspace-state/snapshot.json'){validateBackupState(value.state);if(typeof value.id!=='string')throw Error('快照标识无效。');}if(key===READING_LISTS_KEY)value={revision:crypto.randomUUID(),lists:validateReadingLists(value.lists)};if(key==='daily-discovery/settings.json')value={...value,enabled:false};data=new TextEncoder().encode(JSON.stringify(value));}
   if(key.startsWith('pdfs/'))await guardBackupPaper(bucket,scope,env,{id:key.slice(5,-4),sourceSha256:await backupSHA256(data)});
   if(key.startsWith('papers/'))await guardBackupPaper(bucket,scope,env,JSON.parse(new TextDecoder().decode(data)));
   const onlyIf=old?new Headers({'If-Match':etag}):new Headers({'If-None-Match':'*'});if(await bucket.put(full,data,{httpMetadata:{contentType},onlyIf})===null)return reply({error:{message:'此记录被其他页面更新，请重新核对。'}},409);return reply({restored:true,key});

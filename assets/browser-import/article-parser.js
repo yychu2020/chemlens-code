@@ -20,13 +20,15 @@ function articleLinks({html,url,doi}) {
     if (!URL.canParse(href,article)) continue;
     const pdf = new URL(href,article);
     if (pdf.origin !== article.origin || !/\.pdf$|\/(?:pdf|pdfdirect|epdf|downloadpdf)(?:\/|$)/i.test(pdf.pathname) ||
-        /supplement|supporting|suppl/i.test(pdf.pathname)) continue;
+        /supplement|supporting|suppl|\.s\d+\.pdf$/i.test(pdf.pathname)) continue;
     let path;
     try {path=decodeURIComponent(pdf.pathname).toLowerCase();}
     catch {continue;}
     const acsPDF=article.origin==='https://pubs.acs.org'&&path.match(/\/article-pdf\/doi\/(10\.1021\/[a-z0-9._-]+)\/\d+\/[^/]+\.pdf$/)?.[1]===doi;
+    const numbered=article.origin==='https://pubs.acs.org'&&
+      path.match(/^\/[a-z0-9-]+\/article-pdf\/(?:[a-z0-9._-]+\/){3}\d+\/([a-z0-9-]+(?:\.[a-z0-9-]+)*\.\d[a-z]\d{4,})\.pdf$/)?.[1];
     if (path.endsWith('/'+doi) || path.endsWith('/'+doi+'.pdf') || pdf.pathname===articlePath+'.pdf' ||
-        acsPDF || (natureArticle && pdf.pathname===articlePath+'_reference.pdf')) add(href);
+        acsPDF || numbered&&'10.1021/'+numbered===doi || (natureArticle && pdf.pathname===articlePath+'_reference.pdf')) add(href);
   }
   return [...links];
 }

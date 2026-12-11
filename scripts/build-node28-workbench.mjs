@@ -6,7 +6,7 @@ import {build} from 'esbuild';
 const workbench = process.argv[2];
 if (!workbench) throw Error('Provide the extracted portable workbench directory.');
 const source = await readFile(join(workbench,'index.html'),'utf8');
-const entry = /src="app-[a-f0-9]{12}\.js"/u;
+const entry = /src="app(?:-[a-f0-9]{12})?\.js"/u;
 if (!entry.test(source)) throw Error('The portable HTML entrypoint is missing.');
 
 const bundle = await build({entryPoints:[join(workbench,'app.js')], bundle:true, write:false, format:'esm',

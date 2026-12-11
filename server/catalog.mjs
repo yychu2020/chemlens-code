@@ -1,4 +1,5 @@
 import {getMethodCategories} from '../method-categories.js';
+import {normalizeAffiliations} from '../paper-affiliations.js';
 export const CATALOG_LIMITS = Object.freeze({ requestBytes: 40 * 1024 * 1024, snapshotBytes: 8 * 1024 * 1024, pdfBytes: 25 * 1024 * 1024, imageBytes: 3 * 1024 * 1024, totalImageBytes: 5 * 1024 * 1024, figures: 40, methods: 40, pages: 100, imageSide: 12e3, imagePixels: 24e6 });
 const RECORD_PREFIX = "catalog/v1/records/", BLOB_PREFIX = "catalog/v1/blobs/", MAX_RECORD_BYTES = 1024 * 1024;
 const ID = /^[a-z0-9][a-z0-9_-]{0,95}$/i, SHA = /^[a-f0-9]{64}$/;
@@ -121,6 +122,8 @@ function paperInfo(value) {
   const insight = review(value.insight, pages);
   if (insight) result.insight = insight;
   const colors = palette(value.palette, pages);
+  const affiliations=normalizeAffiliations(value.affiliations,pages);
+  if(affiliations.length)result.affiliations=affiliations;
   if (colors) result.palette = colors;
   if (object(value.analysis) && value.analysis.summary !== void 0) result.analysis = { summary: summary(value.analysis.summary) };
   return result;

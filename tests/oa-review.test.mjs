@@ -25,7 +25,7 @@ test('dates prefer PDF publication, accepted and then received without misreadin
 });
 test('JCTC is a selectable journal and draft headings preserve a journal abbreviation within the title limit',()=>{
  assert.equal(DISCOVERY_JOURNALS.find(j=>j.name==='JCTC').issn,'1549-9618');assert.equal(journalAbbreviation('Nature Chemistry'),'Nat. Chem.');
- const d=wechatDefaults({journal:'Nature Chemistry',title:'界面反应机理的研究以及较长标题中文内容测试'});assert.ok(d.title.startsWith('Nat. Chem. | '));assert.ok([...d.title].length<=32);
+ const d=wechatDefaults({journal:'Nature Chemistry',title:'界面反应机理的研究以及较长标题中文内容测试'.repeat(4)});assert.ok(d.title.startsWith('Nat. Chem. | '));assert.ok(d.title.length>32&&d.title.length<=64);assert.equal(wechatDefaults({title:'文'.repeat(80),dailyReview:true}).title.length,64);
 });
 test('daily reviews contain only Shanghai-today scores above eight, retain collected citations, and have no stored report',()=>{
  const r=dailyReview([item('a'),item('b',8),{...item('c'),retainedAt:'2026-11-23T01:00:00Z'},{...item('d'),retainedAt:'2026-11-23T17:00:00Z',studyType:'实验'},item('a')],'2026-11-24');assert.equal(r.papers.length,2);assert.equal(r.dailyReview,true);assert.ok(r.blocks.some(b=>b.text==='计算文章'));assert.ok(r.blocks.some(b=>b.text==='实验文章'));assert.ok(r.blocks.some(b=>b.label==='原文引用（ACS）'&&b.text?.includes('DOI: 10.1234/a')));

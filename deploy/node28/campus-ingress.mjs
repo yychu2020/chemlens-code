@@ -17,7 +17,7 @@ export function campusSourceAllowlist(network, additionalNetworks = []) {
   return allowed;
 }
 
-export async function startCampusIngress(config, tls, serve) {
+export async function startCampusIngress(config, tls, serve, onDenied=()=>{}) {
   const {host, port, network, additionalNetworks, origin} = config;
   if (!isIPv4(host) || !Number.isInteger(port) || port < 1024 || port > 65535) {
     throw Error('校园入口需要明确的 IPv4 监听地址和 HTTPS 端口。');
@@ -29,7 +29,7 @@ export async function startCampusIngress(config, tls, serve) {
     void serve(request, response, origin, true);
   });
   // The enrolled source must be a TCP peer in the approved subnet. No forwarding header is trusted.
-  server.prependListener('connection', socket => {if (!permitted(socket)) socket.destroy();});
+  server.prependListener('connection', socket => {if (!permitted(socket)) {onDenied(socket.remoteAddress);socket.destroy();}});
   server.maxConnections = 96;
   await new Promise((resolve, reject) => {
     server.once('error', reject);

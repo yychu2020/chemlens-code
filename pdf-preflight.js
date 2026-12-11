@@ -1,5 +1,6 @@
 import {captionAnchors,annotateCoordinateGrid} from './figure-geometry.js';
 import {collectFigureRegions} from './pdf-figure-regions.js';
+import {affiliationExcerpt} from './paper-affiliations.js';
 // Local PDF preparation: no model call, no external upload, original PDF retained.
 export const PREFLIGHT_VERSION=1;
 export function preparePages(texts){
@@ -11,8 +12,10 @@ export function preparePages(texts){
  rows.forEach((lines,index)=>{
   let text=lines.filter((s,j)=>{const margin=j<3||j>=lines.length-3;return !(margin&&(repeated.has(s.trim())||s.trim()===String(index+1)));}).map(s=>s.trimEnd()).join('\n').trim();
   const marker=/^\s*[■▪]?\s*(?:References|REFERENCES|参考文献)\s*$/m.exec(text);
-  if(marker&&index>=Math.floor(rows.length/2)){text=text.slice(0,marker.index).trimEnd();references=true;}
-  else if(references)text='';
+  if(marker&&index>=Math.floor(rows.length/2)){
+   const authorText=affiliationExcerpt(text.slice(marker.index));
+   text=[text.slice(0,marker.index).trimEnd(),authorText].filter(Boolean).join('\n\n');references=true;
+  }else if(references)text=affiliationExcerpt(text);
   if(text){pages.push({pdfPage:index+1,text});if(/(?:^|\n)\s*(?:Figure|Fig\.?|图)\s*\d+[\s.:|：]/i.test(text))figurePages.push(index+1);}
  });
  return {pages,figurePages,removedReferences:references};

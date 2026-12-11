@@ -47,15 +47,19 @@ export function attachPaperSourcePane(root,paper,{getPaperBlob,getPDF}) {
       if (closed || token !== generation) return;
       const ratio = Math.min(devicePixelRatio || 1,2);
       const size = source.getViewport({scale:width/source.getViewport({scale:1}).width});
-      canvas.width = Math.ceil(size.width*ratio);
-      canvas.height = Math.ceil(size.height*ratio);
-      canvas.style.width = size.width+'px';
-      canvas.style.height = size.height+'px';
-      const task = render = source.render({canvasContext:canvas.getContext('2d'),viewport:size,
+      const buffer = document.createElement('canvas');
+      buffer.width = Math.ceil(size.width*ratio);
+      buffer.height = Math.ceil(size.height*ratio);
+      const task = render = source.render({canvasContext:buffer.getContext('2d'),viewport:size,
         transform:ratio===1?null:[ratio,0,0,ratio,0,0]});
       await task.promise;
       if (render === task) render = null;
       if (closed || token !== generation) return;
+      canvas.width = buffer.width;
+      canvas.height = buffer.height;
+      canvas.style.width = size.width+'px';
+      canvas.style.height = size.height+'px';
+      canvas.getContext('2d').drawImage(buffer,0,0);
       displayed = signature;
       input.value = page;
       previous.disabled = page === 1;
@@ -87,7 +91,8 @@ export function attachPaperSourcePane(root,paper,{getPaperBlob,getPDF}) {
     next.onclick = () => jump(page+1);
     input.disabled = false;
   }
-  const observer = new ResizeObserver(()=>void paint());
+  let lastWidth=-1;
+  const observer = new ResizeObserver(()=>{if(viewport.clientWidth!==lastWidth){lastWidth=viewport.clientWidth;void paint();}});
   if (input) observer.observe(viewport);
   return () => {
     closed = true;

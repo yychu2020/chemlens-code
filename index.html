@@ -11,7 +11,17 @@
   <link rel="stylesheet" href="palette.css">
 </head>
 <body>
-  <div id="app"><p style="padding:40px">正在打开研图工作台…</p></div>
+  <div id="app">
+    <main class="startup-screen" aria-busy="true" aria-labelledby="startup-title">
+      <div class="startup-card">
+        <div class="startup-visual" aria-hidden="true"><div class="startup-plot"><i></i><i></i><i></i><i></i><i></i><i></i></div><img src="assets/favicon.svg" width="68" height="68" alt=""></div>
+        <h1 id="startup-title">研图 <span>ChemLens</span></h1>
+        <p>计算化学文献工作台</p>
+        <div class="startup-progress" aria-hidden="true"><span></span></div>
+        <p class="startup-status" role="status">正在载入工作区…</p>
+      </div>
+    </main>
+  </div>
   <div id="modal" class="dialog-overlay" hidden></div>
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
   <noscript>请启用 JavaScript 以使用 PDF 阅读和本地灵感库。</noscript>

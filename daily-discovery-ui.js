@@ -2,7 +2,15 @@ import {recentReviewDays,dailyThreshold,dailyThresholdLabel} from './daily-revie
 
 const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
 const labels = {running:'进行中', paused:'已暂停', completed:'已完成'};
-const jobProgress = job => `已检查 ${job.journalsDone}/${job.journalsTotal} 本期刊 · 已评分 ${job.screened} 条 · 收录 ${job.saved} 条${job.currentJournal ? ' · ' + job.currentJournal : ''}`;
+export function screeningOutcome(job,complete){
+ if(!job)return '';
+ if(job.status==='paused'||job.pending?.length)return '筛选未完成，已保留断点';
+ if(!complete||job.saved)return '';
+ if(job.retrieved===0)return '检索范围内未发现题录';
+ if(job.screened>0)return '已评分，本次没有新增达标题录';
+ return '本次没有新增评分';
+}
+const jobProgress = job => `已检查 ${job.journalsDone}/${job.journalsTotal} 本期刊 · 已评分 ${job.screened} 条 · 收录 ${job.saved} 条 · ${screeningOutcome(job,job.status==='completed')||labels[job.status]||''}${job.currentJournal ? ' · ' + job.currentJournal : ''}`;
 
 export function createDailyDiscovery({getAccess,getProfile,refresh,onComplete,isOtherBusy=()=>false,toast}) {
  let loaded=false, loading=false, saving=false, running=false, stop=false;
@@ -67,7 +75,8 @@ export function createDailyDiscovery({getAccess,getProfile,refresh,onComplete,is
    </select></label>
    <button class="button secondary" type="button" data-daily-save ${!state||isBusy()?'disabled':''}>保存设置与研究方向</button>
    <span class="helper">自动筛选 · ${esc(automaticStatus)}</span>
-   </div>${scheduled?'<p class="helper">启用后按北京时间每日 09:00 检查近 24 小时的期刊更新。</p>':''}</div>`;
+   ${scheduled?'<span class="helper">北京时间每日 09:00 检查近 24 小时更新。</span>':''}
+   </div></div>`;
  }
 
  function controlsHTML(dates) {
@@ -78,6 +87,7 @@ export function createDailyDiscovery({getAccess,getProfile,refresh,onComplete,is
    ? [review.id?`上次补筛已完成 ${review.completed}/${review.dates.length} 天`:`找到 ${remaining} 个日期的筛选断点`,
     `已评分 ${review.screened||0} 条`,`新收录 ${review.saved||0} 条`,
     ...(review.id?[`本次分数线 ${dailyThresholdLabel(dailyThreshold(review.threshold))}`]:[]),
+    ...[screeningOutcome(review,review.id&&review.completed===review.dates.length)].filter(Boolean),
     ...(remaining?[`下次从 ${review.pending[0].date.slice(5)} 继续`]:[])].join(' · '):'';
   return `<div class="review-screening-actions">
    ${remaining? `<button class="button primary" type="button" data-review-resume ${!canStart()?'disabled':''}>继续上次补筛</button>`:''}

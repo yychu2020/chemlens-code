@@ -1,3 +1,4 @@
+import {sampleBelowThreshold} from './research-preferences.mjs';
 import {requireSearchReport,recordSearchPage,recordSearchScore,progressSearchReport} from './discovery-reports.mjs';
 import {filterNewDiscoveryEntries} from './discovery-dedupe.mjs';
 import {crossrefPage} from './crossref-source.mjs';
@@ -99,6 +100,7 @@ async function handlePaperDiscoveryInner(request,env,bucket,scope,{allowed,call,
   if(!saved.event?.at||Date.now()-Date.parse(saved.event.at)>120000){
    const source=saved.inputEntries||input.entries,rows=await Promise.all(source.map(async p=>{const hash=await recordHash(JSON.stringify([DISCOVERY_RULE,p.doi,input.profile,p.titleEn,p.abstract]));const c=await bucket.get(`private/${scope}/discovery-assessments/${hash}.json`);if(!c)return null;try{const row=await c.json();validateDiscoveryScores({results:[{...row,index:0}]},{...input,entries:[p]});return row;}catch{return null;}})),entries=[],failedEntries=[];let screened=0;
    for(let i=0;i<source.length;i++){if(rows[i]){screened++;entries.push(...validateDiscoveryScores({results:[{...rows[i],index:0}]},{...input,entries:[source[i]]}).entries);}else failedEntries.push({...source[i],error:'旧请求未返回可读取结果，可单独重试此条。'});}
+   await sampleBelowThreshold(bucket,scope,{...input,entries:source},rows.entries(),saved.event?.at);
    const kept=entries.map(p=>({...p,profile:input.profile,retentionThreshold:input.threshold,retainedAt:saved.event?.at||new Date().toISOString()}));await saveDiscoveryEntries(bucket,scope,kept,env);saved.status='completed';saved.result={entries:kept,screened,excluded:screened-kept.length,skipped:0,cachedCount:screened,failedEntries,pause:failedEntries.length>0,recovered:true};saved.event={...saved.event,status:failedEntries.length?'旧批次已恢复，部分条目待补评分':'已恢复缓存评分'};await bucket.put(key,JSON.stringify(saved),{httpMetadata:{contentType:'application/json'}});return reply({...saved.result,event:saved.event,cached:true});
   }
   return error(409,'DISCOVERY_ALREADY_SUBMITTED',saved.status==='processing'?'这批题录已提交，不能重复计费。请等待本次请求返回。':'这批评分未完成，请查看Token记录；检索范围没有标记完成。');}
@@ -123,6 +125,7 @@ async function handlePaperDiscoveryInner(request,env,bucket,scope,{allowed,call,
   for(const i of missing.filter(i=>!allRows.has(i))){if(compact||Date.now()-startedAt>20000)break;await evaluate([i],true);}
  }catch{paused=true;}
  for(let i=0;i<input.entries.length;i++)if(!allRows.has(i))failedEntries.push({...input.entries[i],error:paused?'模型服务暂未完成此条评分':'模型未返回可验证的评分，其他条目已保留'});
+ await sampleBelowThreshold(bucket,scope,input,allRows,event.at);
  const passed=[...allRows].map(([i,row])=>{const one=validateDiscoveryScores({results:[{...row,index:0}]},{...input,entries:[input.entries[i]]});return one.entries[0];}).filter(Boolean);
  const entries=passed.map(p=>({...p,profile:input.profile,retentionThreshold:input.threshold,retainedAt:new Date().toISOString()}));
  const stored=await saveDiscoveryEntries(bucket,scope,entries,env);

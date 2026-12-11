@@ -1,5 +1,6 @@
 """Build a release over a previously deployed portable 28 bundle."""
 
+import gzip
 import argparse
 import io
 import json
@@ -14,11 +15,12 @@ from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 HERE = Path(__file__).resolve().parent
 PROJECT = HERE.parents[1]
 FRONTEND = ('app.js', 'cloud-client.js', 'pdf-upload-limits.js', 'workspace-backup.js', 'paper-batch.js', 'reference-import-ui.js', 'workspace-backup-ui.js', 'daily-review.js', 'daily-discovery-ui.js',
-            'discovery-workspace-ui.js', 'discovery-single-ui.js', 'discovery-report-ui.js', 'paper-discovery.js', 'paper-identity.js',
-            'wechat-copy.js', 'wechat-export-ui.js', 'article-export.js', 'wechat-layout.js', 'paper-citations.js',
-            'paper-source-pane.js', 'reading-lists.js', 'reading-lists-ui.js', 'styles.css')
+            'discovery-workspace-ui.js', 'discovery-single-ui.js', 'discovery-report-ui.js', 'discovery-report.js', 'discovery-trends-ui.js', 'discovery-trends.js', 'paper-discovery.js', 'paper-identity.js',
+            'wechat-copy.js', 'wechat-export-ui.js', 'article-export.js', 'article-export-ui.js', 'wechat-layout.js', 'wechat-preflight.js', 'wechat-manuscript-ui.js', 'wechat-reconciliation-ui.js', 'paper-citations.js', 'paper-affiliations.js', 'pdf-preflight.js',
+            'paper-source-pane.js', 'reading-lists.js', 'reading-lists-ui.js', 'library-search-ui.js', 'research-preferences.js', 'research-preferences-ui.js',
+            'report-delivery-ui.js','palette-view.js', 'gallery-tools.js', 'publication-tracker.js', 'styles.css')
 RUNTIME = ('pilot.mjs', 'pilot-auth.mjs', 'pilot-invites.mjs', 'pilot-sessions.mjs',
-           'campus-ingress.mjs', 'daily-scheduler.mjs', 'server.mjs', 'storage.mjs', 'setup.html')
+           'campus-ingress.mjs', 'daily-scheduler.mjs', 'server.mjs','personal-services.mjs','report-mail.py','personal-settings.html', 'storage.mjs', 'setup.html')
 TRANSFER_ZIP = 'chemlens-browser-import.zip'
 CAMPUS_URL = 'https://chemlens.example.test:48443/'
 EXTENSION_FILES = ('background.js', 'bridge.js', 'popup.html', 'popup.js', 'article-parser.html', 'article-parser.js')
@@ -66,10 +68,14 @@ def build(baseline, output):
                     (workbench/relative.name).write_bytes(archive.extractfile(entry).read())
         for path in FRONTEND:
             shutil.copyfile(PROJECT/path,workbench/path)
+        shutil.copyfile(PROJECT/'index.html',workbench/'index.html')
         bundle = subprocess.check_output(['node',str(PROJECT/'scripts/build-node28-workbench.mjs'),str(workbench)],text=True).strip()
         api = workbench/'api.mjs'
         subprocess.run(['node',str(PROJECT/'scripts/build-node28-api.mjs'),str(api)],check=True)
         files = {'workbench/'+name:workbench/name for name in (*FRONTEND,'index.html',bundle)}
+        compressed = workbench/(bundle+'.gz')
+        compressed.write_bytes(gzip.compress((workbench/bundle).read_bytes(),compresslevel=6,mtime=0))
+        files['workbench/'+compressed.name] = compressed
         files.update({'local/'+name:HERE/name for name in RUNTIME})
         files['local/api.mjs'] = api
         extension = workbench / TRANSFER_ZIP

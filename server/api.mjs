@@ -1,3 +1,4 @@
+import {handleEdition} from './report-editions.mjs';
 import {handleSearchReports} from './discovery-reports.mjs';
 import {handleWorkspaceBackup} from './workspace-backup.mjs';
 import {handleFigureVisibility} from './figure-visibility.mjs';
@@ -10,6 +11,7 @@ import {handleReferenceImport} from './reference-import.mjs';
 import {handleWechat} from './wechat.mjs';
 import {handleWechatCopy} from './wechat-copy.mjs';
 import {handleReadingLists} from './reading-lists.mjs';
+import {handleLibrarySearch} from './library-search.mjs';
 import {handleDailyDiscovery} from './daily-discovery.mjs';
 import {registerSubmission,handleSubmissions} from './submissions.mjs';
 import {handleWorkspaceRecords,savedPaperDisplayTitle} from './workspace-records.mjs';
@@ -21,8 +23,12 @@ import {prepareStoredPDF} from './pdf-prepare.mjs';
 import {DEFAULT_PDF_UPLOAD_BYTES,PDF_FORM_OVERHEAD_BYTES,pdfUploadLimit,pdfUploadLabel} from '../pdf-upload-limits.js';
 import {paperShortName,paperPDFDownloadName} from '../paper-names.js';
 import {handleFigureRatings} from './figure-ratings.mjs';
+import {handleReportAnalysis} from './discovery-report-analysis.mjs';
+import {handleDiscoveryTrends} from './discovery-trends.mjs';
+import {handlePaperAffiliations} from './paper-affiliations.mjs';
 import {manualCropInput} from './manual-crop.mjs';
 import {figureKey} from '../figure-geometry.js';
+import {handleResearchPreferences} from './research-preferences.mjs';
 import {REPAIR_INSTRUCTIONS,validateRepairResult} from './figure-repair.mjs';
 import {applySourceGeometry,sourceGeometryRevision} from './known-figure-geometry.mjs';
 import {providerName,providerModel,providerKey,providerConfigured,providerEndpoint,zhipuBody,normalizeZhipu} from './ai-provider.mjs';
@@ -94,9 +100,9 @@ function publicPaper(record) {
   const sourceDoi = paperSourceDOI(record);
   return {
     id: record.id,taskDeletedAt:record.taskDeletedAt||'',...(record.submissionStatus?{submissionStatus:record.submissionStatus}:{}),sourceSha256:record.requestHash, title: m?.titleZh || record.title, shortTitle:paperShortName({title:m?.titleZh||record.title,shortTitle:m?.shortTitle,journal:m?.journal,year:m?.year}), englishTitle: m?.englishTitle || '',
-    authors: m?.authors || [], journal: m?.journal || '', year: m?.year || '', volume: m?.volume || '', issue: m?.issue || '', sourcePages: m?.pages || '', doi: m?.doi || '', ...(sourceDoi?{sourceDoi}:{}), url: m?.url || record.metadata?.url || '',
+    authors: m?.authors || [], ...(m?.affiliations?.length?{affiliations:m.affiliations}:{}), journal: m?.journal || '', year: m?.year || '', volume: m?.volume || '', issue: m?.issue || '', sourcePages: m?.pages || '', doi: m?.doi || '', ...(sourceDoi?{sourceDoi}:{}), url: m?.url || record.metadata?.url || '',
     captionTranslations:(record.captionTranslations||[]).map(({sourceHash,...task})=>task),
-    publicationDate:record.publicationDate||'',dateKind:record.dateKind||'',dateSource:record.dateSource||'',studyType:record.analysis?.studyType||'待分类',analysisAttempts:record.analysisAttempts||[],
+    missingFigureSupplementAt:record.missingFigureSupplementAt||'',publicationDate:record.publicationDate||'',dateKind:record.dateKind||'',dateSource:record.dateSource||'',studyType:record.analysis?.studyType||'待分类',analysisAttempts:record.analysisAttempts||[],
     researchFields: record.analysis?.researchFields?.length ? record.analysis.researchFields : ['领域待分类'],
     insight: record.analysis?.insight || pendingInsight(),
     filename: record.filename, tags: record.tags, pages: record.pages, status: record.status, pdfAvailable:record.pdfAvailable!==false, hasTaskId:!!record.responseId, submissionState:record.submissionState||'legacy-unknown',
@@ -112,7 +118,36 @@ function base64(bytes) {
   for (let i = 0; i < bytes.length; i += 0x8000) result += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
   return btoa(result);
 }
-async function openai(env, path, body,timeout=45000) {
+const modelQueues=new Map(),remoteTasks=new Map();
+async function openai(env,path,body,timeout=45000){
+ const key=aiKey(env),previous=modelQueues.get(key)||Promise.resolve();
+ const task=previous.catch(()=>{}).then(async()=>{
+  const asynchronous=env.CAMPUS_MODEL_QUEUE&&path==='/async/chat/completions';
+  if((remoteTasks.get(key)?.expires||Infinity)<Date.now())remoteTasks.delete(key);
+  if(asynchronous&&remoteTasks.has(key)){
+   const prior=remoteTasks.get(key);
+   for(let i=0;i<5;i++){
+    const status=await modelRequest(env,'/async-result/'+encodeURIComponent(prior.id),undefined,12000).catch(()=>null);
+    if(['SUCCESS','FAIL'].includes(status?.task_status)||status?.choices?.length){remoteTasks.delete(key);break;}
+    await new Promise(r=>setTimeout(r,2500));
+   }
+   if(remoteTasks.has(key))throw new ApiError(429,'AI_RATE_LIMITED','同一密钥的上一项解读仍在运行，本次尚未提交，可稍后恢复。');
+  }
+  for(let attempt=0;;attempt++){
+   try{const raw=await modelRequest(env,path,body,timeout);
+    if(asynchronous&&raw.id&&!raw.choices?.length&&raw.task_status==='PROCESSING')remoteTasks.set(key,{id:raw.id,expires:Date.now()+30*60000});
+    if(path.startsWith('/async-result/')&&remoteTasks.get(key)?.id===path.split('/').pop()&&['SUCCESS','FAIL'].includes(raw.task_status))remoteTasks.delete(key);
+    return raw;}
+   catch(e){
+    if(body===undefined||e.code!=='AI_RATE_LIMITED'||attempt>=2||e.retryMs>12000)throw e;
+    await new Promise(resolve=>setTimeout(resolve,Math.max(e.retryMs||0,1500*2**attempt)+Math.random()*450));
+   }
+  }
+ });
+ modelQueues.set(key,task);
+ try{return await task;}finally{if(modelQueues.get(key)===task)modelQueues.delete(key);}
+}
+async function modelRequest(env, path, body,timeout=45000) {
   const key = aiKey(env);
   let response;
   try {
@@ -120,6 +155,15 @@ async function openai(env, path, body,timeout=45000) {
   } catch { throw new ApiError(502, body === undefined ? 'AI_POLL_UNAVAILABLE' : 'AI_START_UNCERTAIN', body === undefined ? '暂时无法查询 AI 任务，请稍后刷新。' : 'AI 任务启动结果暂未确认。为避免重复计费，此次上传不会自动重复提交，请稍后核实服务状态。'); }
   if (!response.ok) {
     if(body===undefined&&providerName(env)==='zhipu'){const failed=await response.clone().json().catch(()=>null);if(failed?.task_status==='FAIL')return {...failed,id:path.split('/').pop()};}
+    if(response.status===429){
+      const problem=(await response.json().catch(()=>({}))).error||{},detail=String(problem.message||'');
+      const quota=['1113','insufficient_quota'].includes(String(problem.code))||/余额不足|insufficient quota|余额已用完/i.test(detail);
+      const code=String(problem.code||'').replace(/[^a-zA-Z0-9_-]/g,'').slice(0,50);
+      const error=new ApiError(429,quota?'AI_QUOTA_EXHAUSTED':'AI_RATE_LIMITED',(quota?'服务商报告当前密钥额度不足，请检查该密钥所属账户。':'服务商暂时限流，请稍后恢复任务。')+(code?' 服务码 '+code:''));
+      const after=response.headers.get('retry-after');
+      error.retryMs=after?Math.max(0,Number.isFinite(Number(after))?Number(after)*1000:Date.parse(after)-Date.now()):0;
+      throw error;
+    }
     const code = response.status === 429 ? 'AI_RATE_LIMITED' : [401, 403].includes(response.status) ? 'AI_AUTH_FAILED' : 'AI_UPSTREAM_ERROR';
     const message = response.status === 429 ? '模型额度或调用频率受限，请检查 API 额度后稍后重试。' : [401, 403].includes(response.status) ? '模型服务授权失败，请所有者检查服务端密钥与模型访问权限。' : '模型服务未能处理此次请求，请稍后重试或检查 PDF。';
     throw new ApiError(response.status === 429 ? 429 : 502, code, message);
@@ -143,11 +187,21 @@ function acceptResponse(record, response) {
     record.analysisValidationVersion=3;
     try {
       if (!text || text.length > 1024 * 1024) throw new Error('Invalid result size');
-      record.analysisValidationVersion=3;record.analysisDraft=text;record.analysis = validateAnalysis(normalizeAnalysisDraft(JSON.parse(text)), record.pages);
+      const parsed=JSON.parse(text);
+      if(record.figureSupplementOnly){
+        if(!Array.isArray(parsed.figures)||!record.analysis)throw Error('缺少图表结果');
+        const combined=structuredClone(record.analysis);
+        combined.figures=parsed.figures;
+        const valid=validateAnalysis(normalizeAnalysisDraft(combined),record.pages);
+        record.analysis={...record.analysis,figures:valid.figures};
+      }else{
+        record.analysisDraft=text;
+        record.analysis=validateAnalysis(normalizeAnalysisDraft(parsed),record.pages);
+      }
       if(record.unpublishedHeader){for(const key of ['volume','issue','pages'])record.analysis.metadata[key]='';record.analysis.warnings.push('原 PDF 在线发表日期仍为占位符，未采用模型推测的卷、期和正式页码。');}
       record.title = record.analysis.metadata.titleZh;
       record.status = 'completed'; record.error = null; record.phase = 'finished'; record.updatedAt = now();
-    } catch (error) { record.analysis=null;return failRecord(record, 'AI_RESULT_INVALID', validationMessage(error)); }
+    } catch (error) { if(!record.figureSupplementOnly)record.analysis=null;return failRecord(record, 'AI_RESULT_INVALID', validationMessage(error)); }
   } else if (['failed', 'cancelled', 'incomplete', 'expired'].includes(response.status)) {
     return failRecord(record, response.status === 'incomplete' ? 'AI_RESULT_INCOMPLETE' : 'AI_TASK_FAILED', response.status === 'incomplete' ? '模型结果因长度或处理限制未完成，请缩短文档或调整服务端输出上限后重试。' : '模型任务未完成，请检查额度和文档后重试。');
   } else if (!['queued', 'in_progress'].includes(response.status)) {
@@ -155,7 +209,7 @@ function acceptResponse(record, response) {
   }
   return record;
 }
-const canUseAI=(request,env)=>env.CHEMLENS_AI_OWNER_ONLY!=='1'||isCatalogOwner(request,env);
+const canUseAI=(request,env)=>env.PERSONAL_AI===true||env.CHEMLENS_AI_OWNER_ONLY!=='1'||isCatalogOwner(request,env);
 async function linkReviewedRecord(bucket,scope,record,env){
  if(record?.manualCropHistory?.length)return record;
  if(record.status==='completed'&&record.analysis&&applyCaptionTranslations(record.analysis)){record.updatedAt=now();const result=await saveRecord(bucket,scope,record,record.storageETag?new Headers({'If-Match':record.storageETag}):undefined);record=await loadRecord(bucket,scope,record.id);if(!record)return null;}
@@ -223,14 +277,17 @@ async function createPaper(request, env, bucket, scope, ctx={}) {
     if((zhipu||bytes.length>DEFAULT_PDF_UPLOAD_BYTES)&&!analysisPacket){try{analysisPacket=await prepareStoredPDF(bytes,pages);}catch{throw new ApiError(422,'PDF_PREPARATION_FAILED','原始 PDF 已保存。自动读取暂未成功，请从待解读文献重试。');}const d=publicationDateFromText(analysisPacket.pages.map(p=>p.text).join('\n'));if(d)Object.assign(record,d);record.analysisMode='cloud-text-and-images';record.preparation={version:2,mode:'cloud',completed:true};await saveRecord(bucket,scope,record);}
     record.phase='starting';record.submissionState='sending';record.updatedAt=now();await saveRecord(bucket,scope,record);
     const submit=async()=>{try{if(await deletedTask(bucket,scope,record.id))throw new ApiError(410,'TASK_DELETED','此任务已删除，未提交新的AI请求。');
-    const rawResponse = await openai(env, zhipu?'/async/chat/completions':'/responses', zhipu?zhipuBody(analysisPacket,{pages,filename,instructions:ANALYSIS_INSTRUCTIONS,schema:analysisSchema,model:providerModel(env)}):{
+    const figuresOnly=record.figureSupplementOnly===true;
+    const schema=figuresOnly?{type:'object',additionalProperties:false,required:['figures'],properties:{figures:analysisSchema.properties.figures}}:analysisSchema;
+    const instructions=figuresOnly?'只核对原文的主文图表。按提供的 schema 返回 figures，保留原编号、PDF 页码、原文图注与中文说明。没有可核实的图表就返回空数组；不得补写摘要或猜测。':ANALYSIS_INSTRUCTIONS;
+    const rawResponse = await openai(env, zhipu?'/async/chat/completions':'/responses', zhipu?zhipuBody(analysisPacket,{pages,filename,instructions,schema,model:providerModel(env)}):{
       model: providerModel(env),
       background: true,
       reasoning: { effort: 'low' },
       max_output_tokens: 16000,
-      instructions: ANALYSIS_INSTRUCTIONS,
+      instructions,
       input: [{ role: 'user', content: [{ type: 'input_text', text: `分析这份研究论文，PDF 总页数为 ${pages}，本地文件名仅供参考：${filename}。文献类型可能同时包含实验与计算。请按文件页码引用证据，标题使用中文译名，并保留英文原题与来源。` }, ...(analysisPacket?packetContent(analysisPacket):[{ type: 'input_file', filename, file_data: `data:application/pdf;base64,${base64(bytes)}`, detail: 'high' }])] }],
-      text: { format: { type: 'json_schema', name: 'chemlens_paper_analysis', strict: true, schema: analysisSchema } },
+      text: { format: { type: 'json_schema', name: 'chemlens_paper_analysis', strict: true, schema } },
     },typeof ctx.waitUntil==='function'?25000:45000);
     const response=zhipu?normalizeZhipu(rawResponse):rawResponse;
     if (typeof response.id !== 'string' || !(zhipu?/^[A-Za-z0-9_-]{1,240}$/:/^resp_[A-Za-z0-9_-]{1,240}$/).test(response.id)) throw new ApiError(502, 'AI_INVALID_RESPONSE', '模型服务没有返回有效任务标识。');
@@ -239,7 +296,7 @@ async function createPaper(request, env, bucket, scope, ctx={}) {
     acceptResponse(record, response);
     await saveRecord(bucket, scope, record);
     return json(details(record), record.status === 'completed' ? 201 : 202);
-    }catch(error){const safe=error instanceof ApiError?error:new ApiError(503,'AI_START_UNCERTAIN','提交结果暂未确认，请先刷新进度。');failRecord(record,safe.code,safe.message);try{await saveRecord(bucket,scope,record);}catch{}throw safe;}};
+    }catch(error){const safe=error instanceof ApiError?error:new ApiError(503,'AI_START_UNCERTAIN','提交结果暂未确认，请先刷新进度。');if(['AI_RATE_LIMITED','AI_QUOTA_EXHAUSTED'].includes(safe.code))record.submissionState='not-sent';failRecord(record,safe.code,safe.message);try{await saveRecord(bucket,scope,record);}catch{}throw safe;}};
     if(typeof ctx.waitUntil==='function'){ctx.waitUntil(submit().catch(()=>{}));return json(details(record),202);}
     return await submit();
   } catch (error) {
@@ -343,9 +400,10 @@ async function saveManualCrop(request,bucket,scope,record){
 }
 
 export async function handleApi(request, env = {}, ctx = {}) {
-  const ratingResponse=await handleFigureRatings(request,env);if(ratingResponse)return ratingResponse;
+
   const url = new URL(request.url);
   if (!url.pathname.startsWith('/api/')) return null;
+  if(url.pathname==='/api/figure-ratings')return await handleFigureRatings(request,env,await signedInScope(request));
   try {
     if (url.pathname === '/api/status') {
       if (request.method !== 'GET') throw new ApiError(405, 'METHOD_NOT_ALLOWED', '该接口仅支持 GET。');
@@ -357,6 +415,18 @@ export async function handleApi(request, env = {}, ctx = {}) {
     const moderation=await handleSubmissions(request,env,{publicPaper});if(moderation)return moderation;
     const scope = await scopeFor(request);
     originCheck(request);
+    if(url.pathname==='/api/research-direction'){
+      const bucket=storage(env),path='private/'+scope+'/daily-discovery/settings.json';
+      if(request.method==='GET'){const obj=await bucket.get(path);return json({profile:obj?(await obj.json()).profile||'':''});}
+      if(request.method!=='PUT')return json({error:{message:'仅支持读取或保存研究方向。'}},405);
+      const v=await request.json();if(typeof v.profile!=='string'||v.profile.trim().length<10||v.profile.length>2000)return json({error:{message:'请填写 10–2000 字的研究方向。'}},400);
+      for(let n=0;n<5;n++){const old=await bucket.get(path),settings=old?await old.json():{enabled:true};
+       if(await bucket.put(path,JSON.stringify({...settings,profile:v.profile.trim()}),{onlyIf:new Headers(old?{'If-Match':old.httpEtag||old.etag}:{'If-None-Match':'*'})})!==null)return json({saved:true,profile:v.profile.trim()});
+      }return json({error:{message:'设置同时更新，请重新保存。'}},409);
+    }
+    if(url.pathname==='/api/library-search')return await handleLibrarySearch(request,env,{
+      allowed:canUseAI(request,env),call:(path,body)=>openai(env,path,body,30000),
+    });
     if (url.pathname === '/api/wechat/copy') {
       return await handleWechatCopy(request, env, {allowed: canUseAI(request, env),
         call: (path, body) => openai(env, path, body, 30000)});
@@ -364,17 +434,29 @@ export async function handleApi(request, env = {}, ctx = {}) {
     const pipelineInvoke=(path,body)=>{const h=new Headers(request.headers);h.delete('Content-Length');h.set('Content-Type','application/json');return handleApi(new Request(new URL(path,request.url),{method:body===null?'GET':'POST',headers:h,...(body===null?{}:{body:JSON.stringify(body)})}),env,ctx);};
     const advanceOA=()=>stepOAPipeline(bucket,scope,env,{invoke:pipelineInvoke});
     const bucket = storage(env);
+    if(url.pathname.startsWith('/api/report-editions/'))return await handleEdition(request,env,bucket,scope,{owner:isCatalogOwner(request,env),allowed:canUseAI(request,env),call:(path,body)=>openai(env,path,body,55000)});
+    if(url.pathname==='/api/paper-affiliations')return await handlePaperAffiliations(request,env,bucket,scope,{
+      allowed:canUseAI(request,env),call:(path,body)=>openai(env,path,body,28000),
+    });
     if(url.pathname==='/api/reading-lists')return await handleReadingLists(request,bucket,scope);
     if(url.pathname==='/api/figure-visibility')return await handleFigureVisibility(request,bucket,scope);
     if(['/api/workspace-backup','/api/workspace-backup/records','/api/workspace-backup/file','/api/workspace-backup/check-papers','/api/workspace-snapshot'].includes(url.pathname))return await handleWorkspaceBackup(request,bucket,scope,env);
     const taskResponse=await handleTaskDeletion(request,bucket,scope,{load:id=>loadRecord(bucket,scope,id),serialize:publicPaper});if(taskResponse)return taskResponse;
     const taskTarget=/^\/api\/papers\/([0-9a-f-]+)(?:\/(.*))?$/.exec(url.pathname);if(taskTarget&&taskTarget[2]!=='pdf'&&UUID.test(taskTarget[1])&&await deletedTask(bucket,scope,taskTarget[1]))throw new ApiError(410,'TASK_DELETED','此任务已删除，可在已删除任务中恢复。');
     if(['/api/reference-access','/api/reference-import'].includes(url.pathname))return await handleReferenceImport(request,env,{importPDF:async({bytes,pages,doi,title,requestId,analyze})=>{const form=new FormData();form.append('file',new File([bytes],doi.replace(/[^a-zA-Z0-9._-]/g,'_')+'.pdf',{type:'application/pdf'}));for(const [k,v]of Object.entries({title:title||doi,pageCount:pages,requestId,analyze:String(analyze),tags:'',metadata:JSON.stringify({url:'https://doi.org/'+doi})}))form.append(k,String(v));const headers=new Headers(request.headers);headers.delete('Content-Type');headers.delete('Content-Length');const imported=await createPaper(new Request(new URL('/api/papers',request.url),{method:'POST',headers,body:form}),env,bucket,scope,ctx);if(imported.ok&&!isCatalogOwner(request,env)){const d=await imported.clone().json(),r=await loadRecord(bucket,scope,d.paper.id);if(r)await registerSubmission(bucket,scope,r,request,env);}return imported;}});
+    if(['/api/figure-purposes','/api/discovery/feedback'].includes(url.pathname))return await handleResearchPreferences(request,bucket,scope);
     if(url.pathname==='/api/paper-bibliography')return await handleBibliography(request,env,bucket,scope);
     if(url.pathname==='/api/workspace-health'){if(!isCatalogOwner(request,env))throw new ApiError(403,'OWNER_REQUIRED','仅网站所有者可读取后台诊断。');return json(await workspaceHealth(bucket,scope));}
     if(url.pathname.startsWith('/api/wechat/'))return await handleWechat(request,env,bucket,scope);
+    if(/^\/api\/discovery\/trends(?:\/(?:start|analysis))?$/u.test(url.pathname))return await handleDiscoveryTrends(request,env,bucket,{
+      scope,allowAI:canUseAI(request,env),call:(path,body)=>openai(env,path,body,45000),
+    });
+    const reportAnalysisPath=/^\/api\/discovery\/reports\/([0-9a-f-]+)\/analysis$/i.exec(url.pathname);
+    if(reportAnalysisPath)return await handleReportAnalysis(request,env,bucket,scope,reportAnalysisPath[1],{
+      allowed:canUseAI(request,env),call:(path,body)=>openai(env,path,body,45000),
+    });
     if(url.pathname==='/api/discovery/reports'||url.pathname.startsWith('/api/discovery/reports/'))return await handleSearchReports(request,bucket,scope);
-    if(['/api/discovery/entries','/api/discovery/session','/api/paper-publications','/api/paper-titles'].includes(url.pathname))return await handleWorkspaceRecords(request,bucket,scope,env);
+    if(['/api/discovery/entries','/api/discovery/session','/api/paper-publications','/api/paper-titles','/api/palette-ratings'].includes(url.pathname))return await handleWorkspaceRecords(request,bucket,scope,env);
     if(url.pathname==='/api/oa-pipeline'||url.pathname==='/api/oa-pipeline/step'){
      if(!canUseAI(request,env))throw new ApiError(403,'AI_ADMIN_REQUIRED','OA自动入库与解读仅管理员可运行。');
      if(request.method==='GET'){const rows=await oaPipelineRows(bucket,scope);return json({...oaPipelineSummary(rows),items:rows.map(({key,etag,...p})=>p)});}
@@ -400,7 +482,53 @@ export async function handleApi(request, env = {}, ctx = {}) {
     const captionMatch=/^\/api\/papers\/([0-9a-f-]+)\/caption-translations$/.exec(url.pathname);
     if(captionMatch){if(request.method!=='POST')throw new ApiError(405,'METHOD_NOT_ALLOWED','请使用POST补译图注。');if(!UUID.test(captionMatch[1]))throw new ApiError(400,'INVALID_PAPER_ID','文献标识无效。');if(!canUseAI(request,env))throw new ApiError(403,'AI_ADMIN_REQUIRED','付费图注补译仅管理员可用。');aiKey(env);let input;try{input=await request.json();}catch{throw new ApiError(400,'INVALID_INPUT','图注补译请求无效。');}if(!UUID.test(input.requestId||''))throw new ApiError(400,'INVALID_REQUEST_ID','补译标识无效。');const record=await loadRecord(bucket,scope,captionMatch[1]);if(!record)throw new ApiError(404,'PAPER_NOT_FOUND','未找到这篇个人文献。');if(record.status!=='completed'||!record.analysis)throw new ApiError(409,'ANALYSIS_REQUIRED','请先完成论文解读。');const translated=await translateCaptionRecord(record,{env,requestId:input.requestId,save:(data,condition)=>saveRecord(bucket,scope,data,condition),load:()=>loadRecord(bucket,scope,record.id),call:(path,body)=>openai(env,path,body)});return json(details(translated));}
     const analyzeMatch=/^\/api\/papers\/([0-9a-f-]+)\/analyze$/.exec(url.pathname);
-    if(analyzeMatch){if(request.method!=='POST')throw new ApiError(405,'METHOD_NOT_ALLOWED','请使用POST启动解读。');if(!UUID.test(analyzeMatch[1]))throw new ApiError(400,'INVALID_PAPER_ID','文献标识无效。');if(!canUseAI(request,env))throw new ApiError(403,'AI_ADMIN_REQUIRED','当前付费AI解析仅管理员可用。');let record=await loadRecord(bucket,scope,analyzeMatch[1]);if(!record)throw new ApiError(404,'PAPER_NOT_FOUND','未找到这篇个人文献。');record=await pollPaper(bucket,scope,record,env);let input;try{input=await request.json();}catch{input={};}if(record.error?.code==='AI_START_UNCERTAIN'&&!record.responseId&&input.restartUnconfirmed!==true)throw new ApiError(409,'RESTART_CONFIRMATION_REQUIRED','原任务提交结果未知，重新提交可能产生新的调用费用，请选择重新提交已保存PDF。');if(record.status==='pending'||canRetryAnalysis(record,{allowUnconfirmed:input.restartUnconfirmed===true})){const duplicate=await checkAnalysisDuplicate(bucket,scope,record,env);if(duplicate){const error=new ApiError(409,'DUPLICATE_PAPER',duplicateMessage(duplicate));error.details=duplicate;throw error;}}if(canRetryAnalysis(record,{allowUnconfirmed:input.restartUnconfirmed===true})){record=await loadRecord(bucket,scope,record.id);if(!canRetryAnalysis(record,{allowUnconfirmed:input.restartUnconfirmed===true}))return json(details(record));const next={...record,analysisAttempts:[...(record.analysisAttempts||[]),{id:record.responseId||record.updatedAt,at:record.updatedAt,model:record.model,status:record.status,error:record.error,usage:record.usage||null}],status:'pending',phase:'stored',responseId:null,analysisDraft:null,analysis:null,usage:null,error:null,updatedAt:now()};if(await saveRecord(bucket,scope,next,new Headers({'If-Match':record.storageETag}))===null)return json(details(await loadRecord(bucket,scope,record.id)));record=await loadRecord(bucket,scope,record.id);}if(record.status!=='pending')return json(details(record));let packet;try{packet=validatePacket(input.analysisPacket?JSON.stringify(input.analysisPacket):null,record.pages);}catch(error){throw new ApiError(400,'INVALID_ANALYSIS_PACKET',error.message);}const pdf=await bucket.get(pdfKey(scope,record.id));if(!pdf)throw new ApiError(404,'PDF_NOT_FOUND','原始PDF暂不可用。');const data=new FormData();data.append('file',new Blob([await pdf.arrayBuffer()],{type:'application/pdf'}),record.filename);for(const [key,value] of Object.entries({title:record.title,pageCount:record.pages,requestId:record.id,analyze:'true',tags:(record.tags||[]).join(', ')}))data.append(key,String(value));if(record.metadata)data.append('metadata',JSON.stringify(record.metadata));if(packet)data.append('analysisPacket',JSON.stringify(packet));const headers=new Headers(request.headers);headers.delete('Content-Type');headers.delete('Content-Length');return await createPaper(new Request(new URL('/api/papers',request.url),{method:'POST',headers,body:data}),env,bucket,scope,ctx);}
+    if(analyzeMatch){
+      if(request.method!=='POST')throw new ApiError(405,'METHOD_NOT_ALLOWED','请使用POST启动解读。');
+      if(!UUID.test(analyzeMatch[1]))throw new ApiError(400,'INVALID_PAPER_ID','文献标识无效。');
+      if(!canUseAI(request,env))throw new ApiError(403,'AI_ADMIN_REQUIRED','当前付费AI解析仅管理员可用。');
+      let record=await loadRecord(bucket,scope,analyzeMatch[1]);
+      if(!record)throw new ApiError(404,'PAPER_NOT_FOUND','未找到这篇个人文献。');
+      record=await pollPaper(bucket,scope,record,env);
+      let input;try{input=await request.json()||{};}catch{input={};}
+      if(record.error?.code==='AI_START_UNCERTAIN'&&!record.responseId&&input.restartUnconfirmed!==true)
+        throw new ApiError(409,'RESTART_CONFIRMATION_REQUIRED','原任务提交结果未知，重新提交可能产生新的调用费用，请选择重新提交已保存PDF。');
+      const wantsSupplement=input.supplementMissingFigures===true;
+      const retry=()=>!wantsSupplement&&canRetryAnalysis(record,{allowUnconfirmed:input.restartUnconfirmed===true});
+      const supplement=()=>wantsSupplement&&(!record.missingFigureSupplementAt||(record.status==='failed'&&record.error?.code!=='AI_START_UNCERTAIN'&&(record.analysisAttempts?.length||0)<10))&&!record.analysis?.figures?.length&&
+        (record.status==='completed'||record.status==='failed'&&record.analysis);
+      if((!wantsSupplement&&record.status==='pending')||retry()||supplement()){
+        const duplicate=await checkAnalysisDuplicate(bucket,scope,record,env);
+        if(duplicate){const error=new ApiError(409,'DUPLICATE_PAPER',duplicateMessage(duplicate));error.details=duplicate;throw error;}
+      }else return json(details(record));
+      const pdf=await bucket.get(pdfKey(scope,record.id));
+      if(!pdf)throw new ApiError(404,'PDF_NOT_FOUND','原始PDF暂不可用。');
+      let packet;
+      try{packet=validatePacket(input.analysisPacket?JSON.stringify(input.analysisPacket):null,record.pages);}
+      catch(error){throw new ApiError(400,'INVALID_ANALYSIS_PACKET',error.message);}
+      if(retry()||supplement()){
+        aiKey(env);
+        record=await loadRecord(bucket,scope,record.id);
+        if(!record)throw new ApiError(404,'PAPER_NOT_FOUND','未找到这篇个人文献。');
+        const missing=supplement();
+        if(!retry()&&!missing)return json(details(record));
+        const next={...record,analysisAttempts:[...(record.analysisAttempts||[]),{
+          id:record.responseId||record.updatedAt,at:record.updatedAt,model:record.model,status:record.status,error:record.error,usage:record.usage||null,
+        }],status:'pending',phase:'stored',responseId:null,analysisDraft:null,analysis:missing?record.analysis:null,
+          usage:null,error:null,updatedAt:now(),...(missing?{figureSupplementOnly:true,missingFigureSupplementAt:now()}:{})};
+        if(await saveRecord(bucket,scope,next,new Headers({'If-Match':record.storageETag}))===null)
+          return json(details(await loadRecord(bucket,scope,record.id)));
+        record=await loadRecord(bucket,scope,record.id);
+      }
+      if(record.status!=='pending')return json(details(record));
+      const data=new FormData();
+      data.append('file',new Blob([await pdf.arrayBuffer()],{type:'application/pdf'}),record.filename);
+      for(const [key,value] of Object.entries({title:record.title,pageCount:record.pages,requestId:record.id,analyze:'true',tags:(record.tags||[]).join(', ')}))
+        data.append(key,String(value));
+      if(record.metadata)data.append('metadata',JSON.stringify(record.metadata));
+      if(packet)data.append('analysisPacket',JSON.stringify(packet));
+      const headers=new Headers(request.headers);headers.delete('Content-Type');headers.delete('Content-Length');
+      return await createPaper(new Request(new URL('/api/papers',request.url),{method:'POST',headers,body:data}),env,bucket,scope,ctx);
+    }
     const manualMatch=/^\/api\/papers\/([0-9a-f-]+)\/manual-crop$/.exec(url.pathname);
     if(manualMatch){if(!UUID.test(manualMatch[1]))throw new ApiError(400,'INVALID_PAPER_ID','文献标识无效。');if(request.method!=='POST')throw new ApiError(405,'METHOD_NOT_ALLOWED','手动裁剪仅支持 POST。');const record=await loadRecord(bucket,scope,manualMatch[1]);if(!record)throw new ApiError(404,'PAPER_NOT_FOUND','未找到这篇个人文献。');return await saveManualCrop(request,bucket,scope,record);}
     const repairMatch=/^\/api\/papers\/([0-9a-f-]+)\/figure-repairs(?:\/([0-9a-f-]+))?$/.exec(url.pathname);

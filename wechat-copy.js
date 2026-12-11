@@ -1,7 +1,7 @@
 import {journalAbbreviation} from './paper-publication.js';
 import {scientificPlainText} from './scientific-text.js';
 
-export const WECHAT_TITLE_LIMIT = 32;
+export const WECHAT_TITLE_LIMIT = 64;
 export const WECHAT_DIGEST_LIMIT = 120;
 
 export function limitWechatText(text, length) {

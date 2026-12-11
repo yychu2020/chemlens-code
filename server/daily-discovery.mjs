@@ -16,7 +16,7 @@ export function dailyWindow(mode='auto',now=Date.now()){
 }
 export function reviewScreeningWindow(date,now=Date.now()){if(!recentReviewDays(day(now)).includes(date))throw Error('请选择最近7天内的日期。');return {date,from:new Date(Date.parse(date+'T00:00:00+08:00')).toISOString().slice(0,19),until:new Date(Math.min(now,Date.parse(date+'T00:00:00+08:00')+86400000-1000)).toISOString().slice(0,19)};}
 const reportStart=job=>job.mode==='review'?job.date:day(Date.parse(job.from+'Z'));
-const summary=j=>j?{id:j.id,mode:j.mode,date:j.date,from:j.from,until:j.until,threshold:dailyThreshold(j.threshold),status:j.status,screened:j.screened,saved:j.saved,journalsDone:j.journalIndex,journalsTotal:DISCOVERY_JOURNALS.length,currentJournal:DISCOVERY_JOURNALS[j.journalIndex]?.name||'',error:j.error||'',updatedAt:j.updatedAt}:null;
+const summary=j=>j?{id:j.id,mode:j.mode,date:j.date,from:j.from,until:j.until,threshold:dailyThreshold(j.threshold),status:j.status,retrieved:Array.isArray(j.seen)?j.seen.length:null,screened:j.screened,saved:j.saved,journalsDone:j.journalIndex,journalsTotal:DISCOVERY_JOURNALS.length,currentJournal:DISCOVERY_JOURNALS[j.journalIndex]?.name||'',error:j.error||'',updatedAt:j.updatedAt}:null;
 const reviewKey=(root,date)=>root+'review-'+date+'.json';
 const selectionKey=root=>root+'review-selection.json';
 const canContinueReview=(job,selection)=>job?.id&&job.status!=='completed'&&
@@ -27,7 +27,7 @@ async function reviewStatus(bucket,root,now){
  const selection=(await read(bucket,selectionKey(root)))?.value;
  const selected=selection?.dates.filter(date=>allowed.includes(date)) || allowed;
  const rows=await Promise.all([...selected].sort().map(async date=>({date,job:(await read(bucket,reviewKey(root,date)))?.value})));
- const counts=items=>({screened:items.reduce((total,{job})=>total+(job?.screened||0),0),
+ const counts=items=>({...(items.length&&items.every(({job})=>Array.isArray(job?.seen))?{retrieved:items.reduce((n,{job})=>n+job.seen.length,0)}:{}),screened:items.reduce((total,{job})=>total+(job?.screened||0),0),
   saved:items.reduce((total,{job})=>total+(job?.saved||0),0)});
  if(!selection){
   const incomplete=rows.filter(({job})=>['running','paused'].includes(job?.status));
@@ -44,9 +44,19 @@ async function reviewStatus(bucket,root,now){
 export async function handleDailyDiscovery(request,env,bucket,scope,{allowed,call,fetchMetadata=fetch,now=Date.now()}){
  const url=new URL(request.url),root=`private/${scope}/daily-discovery/`,action=url.pathname.split('/').pop();
  if(!allowed)return reply({error:{message:'每日筛选仅管理员可运行。'}},403);
- const settings=(await read(bucket,root+'settings.json'))?.value||{enabled:true,profile:DISCOVERY_PROFILE};
+ const current=await read(bucket,root+'settings.json');
+ const settings=current?.value||{enabled:true,profile:DISCOVERY_PROFILE};
  const threshold=dailyThreshold(settings.threshold);
  if(action==='status'&&request.method==='GET')return reply({settings:{...settings,threshold,journals:DISCOVERY_JOURNALS.length},automatic:summary((await read(bucket,root+'auto.json'))?.value),today:summary((await read(bucket,root+'today.json'))?.value),review:await reviewStatus(bucket,root,now)});
+ if(action==='settings'&&request.method==='PATCH'){
+  const v=await request.json().catch(()=>null);
+  if(typeof v?.profile!=='string'||v.profile.trim().length<10||v.profile.length>2000)return reply({error:{message:'请填写10–2000字的研究方向。'}},400);
+  const conflict=()=>reply({error:{message:'筛选设置已变更，请重新生成草案。'}},409);
+  if(v.previous!==settings.profile)return conflict();
+  const condition=new Headers(current?{'If-Match':current.etag}:{'If-None-Match':'*'});
+  if(await put(bucket,root+'settings.json',{...settings,profile:v.profile.trim()},condition)===null)return conflict();
+  return reply({saved:true});
+ }
  if(action==='settings'&&request.method==='PUT'){
   const v=await request.json().catch(()=>null);
   if(typeof v?.enabled!=='boolean'||typeof v.profile!=='string'||v.profile.trim().length<10||v.profile.length>2000)return reply({error:{message:'请填写10–2000字的研究方向。'}},400);

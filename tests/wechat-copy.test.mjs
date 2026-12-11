@@ -34,7 +34,7 @@ test('draft copy uses one Zhīpǔ request and applies the journal prefix and lim
   assert.equal(response.status, 200);
   const data = await response.json();
   assert.match(data.title, /^npj Comput\. Mater\. \| 过渡态搜索/u);
-  assert.ok(data.title.length <= 32 && data.digest.length <= 120);
+  assert.ok(data.title.length <= 64 && data.digest.length <= 120);
   assert.equal(data.digest,digest);
   assert.equal(upstream.mock.callCount(), 1);
   const review = await handleApi(request({data:{...input, dailyReview:true}}), env);
@@ -50,7 +50,7 @@ test('Angew. draft uses a concise journal prefix and keeps the durability compar
     const data=JSON.parse(payload.messages[1].content);
     assert.equal(data.evidence,evidence);
     assert.equal(data.previousDraft,'有序PtCo催化');
-    assert.match(payload.messages[0].content,/最多 17 个字符/u);
+    assert.match(payload.messages[0].content,/最多 49 个字符/u);
     return Response.json({choices:[{finish_reason:'stop',message:{content:JSON.stringify({options:[
       {title:'有序PtCo为何更耐久？',digest:expected},
       {title:'有序PtCo更耐久',digest:evidence},
@@ -73,7 +73,7 @@ test('Angew. draft uses a concise journal prefix and keeps the durability compar
 
 test('a model title that exceeds the allowed length is never sliced into a draft',async t=>{
   const mock=t.mock.method(globalThis,'fetch',async()=>Response.json({choices:[{finish_reason:'stop',message:{
-    content:JSON.stringify({options:[{title:'这一篇关于表面反应过渡态的论文标题非常长',digest:'自动路径筛选用于验证候选结构。'}]})},
+    content:JSON.stringify({options:[{title:'表面反应过渡态的自动筛选方法'.repeat(5),digest:'自动路径筛选用于验证候选结构。'}]})},
   }]}));
   const response=await handleApi(request(),env);
   assert.equal(response.status,502);

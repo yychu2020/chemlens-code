@@ -10,9 +10,10 @@ const paragraph='margin:0 0 16px;';
 const muted='margin:0 0 12px;font-size:14px;line-height:1.8;color:#64748b;';
 export function wechatArticleHTML(blocks,{document=false,title='文献解读'}={}){
  const compact=blocks.reduce((n,b)=>n+String(b.text||'').length+(b.items||[]).join('').length,0)>8000;
- const metaEnd=blocks.some(b=>b.type==='label'&&b.label==='中文原题')?blocks.findIndex(b=>b.type==='heading'&&b.level===2):-1;
+ const metaEnd=blocks.some(b=>b.type==='original-title'||b.type==='label'&&b.label==='中文原题')?blocks.findIndex(b=>b.type==='heading'&&b.level===2):-1;
  const divider=blocks.map(b=>b.type).lastIndexOf('divider');
  const body=blocks.map((b,i)=>{
+  if(b.type==='original-title')return `<p style="margin:0 0 12px;font-size:16px;line-height:1.65;color:#000;"><strong style="font-size:16px;font-weight:700;color:#000;">${rich(b.text)}</strong></p>`;
   if(b.type==='heading'){
    const level=[1,2,3].includes(b.level)?b.level:2;
    const style=compact?(level===1?'margin:4px 0 22px;font:700 23px/1.55 Arial;color:#17385f;':level===2?'margin:30px 0 16px;font:700 19px/1.6 Arial;color:#174b7e;':'margin:24px 0 12px;font:700 17px/1.7 Arial;color:#174b7e;'):level===1?'margin:4px 0 22px;font-size:23px;line-height:1.55;font-weight:700;color:#17385f;':level===2?'margin:30px 0 16px;padding:8px 12px;border-left:4px solid #2771c7;background:#f2f7fd;font-size:19px;line-height:1.6;font-weight:700;color:#174b7e;':'margin:24px 0 12px;font-size:17px;line-height:1.7;font-weight:700;color:#174b7e;';
@@ -21,7 +22,7 @@ export function wechatArticleHTML(blocks,{document=false,title='文献解读'}={
   if(b.type==='label')return `<p style="${metaEnd>i?muted:paragraph}"><strong style="font-weight:700;color:#334155;">${escape(b.label)}：</strong><br>${rich(b.text)}</p>`;
   if(b.type==='list')return `<ul style="margin:0 0 18px;padding-left:24px;list-style-type:disc;">${b.items.map(x=>`<li style="margin:0 0 10px;">${rich(x)}</li>`).join('')}</ul>`;
   if(b.type==='image'){const url=safeURL(b.url,true);return url?`<p style="margin:20px 0 10px;text-align:center;"><img src="${escape(url)}" alt="${escape(b.text)}" style="display:block;width:100%;max-width:100%;height:auto;margin:0 auto;"></p>`:'';}
-  if(b.type==='link'){const url=safeURL(b.url);return `<p style="${paragraph}">${url?`<a href="${escape(url)}" style="color:#1965b4;text-decoration:underline;">${rich(b.text)}</a>`:rich(b.text)}</p>`;}
+  if(b.type==='link'){const url=safeURL(b.url);return `<p style="${metaEnd>i?muted:paragraph}">${url?`<a href="${escape(url)}" style="color:#1965b4;text-decoration:underline;">${rich(b.text)}</a>`:rich(b.text)}</p>`;}
   if(b.type==='divider')return '<hr style="border:0;border-top:1px solid #dbe4ef;margin:28px 0 18px;">';
   const caption=blocks[i-1]?.type==='image',footer=divider>=0&&i>divider;
   const style=caption?'margin:0 0 18px;font-size:14px;line-height:1.8;color:#64748b;':footer?'margin:0 0 12px;font-size:13px;line-height:1.8;color:#718096;':metaEnd>i?muted:compact?'margin:0 0 9px':paragraph;

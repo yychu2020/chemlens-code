@@ -4,7 +4,7 @@ const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&
 
 export function createReferenceImport({getAccess,onImported,modal,toast,getEntry,onPipeline=()=>{}}) {
  const requests=new Map(),pending=new Set(),browserRequests=new Map();
- let pumping=false,pipeline=null;
+ let pumping=false,pipeline=null,batchRunning=false;
 
  function browserReference(requestId,doi) {
   const request=browserRequests.get(requestId);
@@ -51,15 +51,15 @@ export function createReferenceImport({getAccess,onImported,modal,toast,getEntry
   return data;
  }
 
- async function transfer(p,button,status,analyze) {
+ async function transfer(p,button,status,analyze,{quiet=false}={}) {
   const access=getAccess(),owner=access.userStorageKey;
-  if(!access.authenticated){toast('请先登录研图后转存。');return;}
+  if(!access.authenticated){status.textContent='请先登录研图后转存。';return 'failed';}
   const key=owner+'|'+p.doi;
-  if(pending.has(key)){status.textContent='正在转存这篇论文…';return;}
+  if(pending.has(key)){status.textContent='正在转存这篇论文…';return 'skipped';}
   pending.add(key);
   const requestId=requests.get(key)||crypto.randomUUID();
   requests.set(key,requestId);
-  button.disabled=true;
+  if(button)button.disabled=true;
   status.textContent='正在获取正文 PDF。较大的文件可能需要几分钟…';
   try {
    let result;
@@ -69,28 +69,64 @@ export function createReferenceImport({getAccess,onImported,modal,toast,getEntry
    } catch(error) {
     if(error.details?.error?.code==='DUPLICATE_PAPER'){
      status.textContent='文献已经收录，已跳过。';
-     toast(status.textContent);
-     return;
+     if(!quiet)toast(status.textContent);
+     return 'skipped';
     }
     if(!error.details?.needsBrowser||getAccess().userStorageKey!==owner)throw error;
     await transferFromCampus(p,status,{requestId,owner,analyze});
-    return;
+    return 'saved';
    }
-   if(getAccess().userStorageKey!==owner)return;
+   if(getAccess().userStorageKey!==owner)return 'skipped';
    await onImported(result);
    status.textContent=analyze?'PDF 已保存，可在待解读文献查看进度。':'PDF 已保存，可在待解读文献中打开。';
-   toast(status.textContent);
+   if(!quiet)toast(status.textContent);
+   return 'saved';
   } catch(error) {
    status.textContent=error.message;
+   return 'failed';
   } finally {
    pending.delete(key);
-   button.disabled=false;
+   if(button)button.disabled=false;
   }
  }
 
  async function pump(){if(pumping||!getAccess().isCatalogAdmin||!getAccess().aiEnabled)return;pumping=true;const owner=getAccess().userStorageKey;try{for(let i=0;i<1000;i++){if(!getAccess().authenticated||getAccess().userStorageKey!==owner||!getAccess().aiEnabled)break;pipeline=await api('/api/oa-pipeline/step',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});onPipeline(pipeline);if(!pipeline.pending)break;await new Promise(r=>setTimeout(r,pipeline.retryAfterMs||5000));}}catch(e){pipeline={...(pipeline||{}),error:e.message};onPipeline(pipeline);}finally{pumping=false;}}
  function enqueue(){void pump();}
 
+ function openBatch(dois,onDone){
+  if(batchRunning)return toast('已有批量转存任务在运行。');
+  const entries=[...new Set(dois)].map(getEntry).filter(Boolean);
+  if(!entries.length)return;
+  const owner=getAccess().userStorageKey,aiEnabled=getAccess().aiEnabled;
+  modal('批量导入文献库',`<p>按顺序处理 ${entries.length} 篇候选。系统先尝试直接获取 PDF，需要时使用已安装的校园网转存工具。重复、失败和已入队结果会逐条标明。</p>
+    ${aiEnabled?'<label><input id="batch-reference-analyze" type="checkbox" checked> 转存后提交 AI 解读</label>':''}
+    <ol class="reference-batch-list">${entries.map((entry,index)=>`<li><strong>${esc(entry.titleZh||entry.titleEn)}</strong><p class="helper" data-reference-batch-status="${index}">等待导入</p></li>`).join('')}</ol>
+    <p id="reference-batch-progress" class="helper" role="status"></p>
+    <div class="dialog-footer"><button class="button secondary" data-action="close">关闭</button><button class="button primary" id="reference-batch-confirm">开始导入</button></div>`,{wide:true,kind:'reference-batch'});
+  const button=document.querySelector('#reference-batch-confirm'),progress=document.querySelector('#reference-batch-progress');
+  const statuses=[...document.querySelectorAll('[data-reference-batch-status]')];
+  button.onclick=async()=>{
+   if(batchRunning)return;
+   const checkbox=document.querySelector('#batch-reference-analyze');
+   const analyze=Boolean(checkbox?.checked)&&Boolean(getAccess().aiEnabled);
+   if(checkbox)checkbox.disabled=true;
+   batchRunning=true;button.disabled=true;
+   const saved=[];let skipped=0,failed=0;
+   try{
+    for(const [index,entry] of entries.entries()){
+     if(getAccess().userStorageKey!==owner||!getAccess().authenticated)break;
+     const result=await transfer(entry,null,statuses[index],analyze,{quiet:true});
+     if(result==='saved')saved.push(entry.doi);
+     else if(result==='skipped')skipped++;
+     else failed++;
+     progress.textContent=`已处理 ${index+1}/${entries.length} 篇。`;
+    }
+    progress.textContent=`已保存或入队 ${saved.length} 篇 · 跳过 ${skipped} 篇 · 失败 ${failed} 篇。`;
+    if(getAccess().userStorageKey===owner)onDone?.(saved);
+    toast(progress.textContent);
+   }finally{batchRunning=false;}
+  };
+ }
  async function open(doi,{automatic=false}={}) {
   const p=getEntry(doi);
   if(!p)return;
@@ -129,5 +165,5 @@ export function createReferenceImport({getAccess,onImported,modal,toast,getEntry
   }
  }
 
- return {open,enqueue,pump,browserReference,getPipeline:()=>pipeline};
+ return {open,openBatch,enqueue,pump,browserReference,getPipeline:()=>pipeline};
 }
